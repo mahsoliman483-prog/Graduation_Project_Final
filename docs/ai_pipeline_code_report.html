@@ -1,0 +1,663 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head><meta charset="utf-8"><title>????? ??? ??? ???? ?????? ?????????</title><style>
+@page { size: A4; margin: 18mm 15mm 18mm 15mm; }
+* { box-sizing: border-box; }
+body { direction: rtl; font-family: "Segoe UI", Tahoma, Arial, sans-serif; color: #17202a; background: #ffffff; line-height: 1.65; font-size: 12.2px; }
+.cover { min-height: 92vh; display: flex; flex-direction: column; justify-content: center; border: 2px solid #0f766e; padding: 42px; page-break-after: always; background: linear-gradient(180deg, #f0fdfa 0%, #ffffff 72%); }
+.cover .eyebrow { color: #0f766e; font-weight: 800; letter-spacing: .5px; font-size: 14px; }
+.cover h1 { font-size: 34px; margin: 18px 0 14px; color: #0f172a; border: none; padding: 0; }
+.cover p { font-size: 16px; max-width: 680px; color: #334155; }
+.meta { margin-top: 32px; color: #475569; font-size: 12px; }
+h1 { color: #0f172a; font-size: 25px; border-bottom: 3px solid #0f766e; padding-bottom: 8px; margin: 0 0 20px; }
+h2 { color: #0f766e; font-size: 18px; margin: 24px 0 10px; padding: 8px 12px; background: #ecfeff; border-right: 4px solid #0f766e; page-break-after: avoid; }
+h3 { color: #1e293b; font-size: 15px; margin: 18px 0 8px; border-right: 3px solid #94a3b8; padding-right: 9px; page-break-after: avoid; }
+h4 { color: #334155; font-size: 13px; margin: 14px 0 6px; font-weight: 800; page-break-after: avoid; }
+p { margin: 6px 0; }
+ul { margin: 6px 18px 10px 0; padding: 0 18px 0 0; }
+li { margin: 3px 0; }
+pre { direction: ltr; text-align: left; background: #0f172a; color: #e2e8f0; border-radius: 8px; padding: 12px 14px; overflow-wrap: anywhere; white-space: pre-wrap; font-size: 10.5px; line-height: 1.45; page-break-inside: avoid; }
+code { direction: ltr; unicode-bidi: embed; font-family: Consolas, "Courier New", monospace; background: #f1f5f9; color: #be123c; border-radius: 4px; padding: 1px 4px; font-size: 90%; }
+pre code { background: transparent; color: inherit; padding: 0; }
+.footer-note { margin-top: 24px; padding: 10px 12px; border: 1px solid #cbd5e1; background: #f8fafc; color: #475569; border-radius: 8px; }
+</style></head>
+<body>
+<section class="cover">
+  <div class="eyebrow">AMTE SecAI</div>
+  <h1>????? ??? ??? ???? ?????? ?????????</h1>
+  <p>??? ???? ???????? flow_builder ? features ? models ???? him_pipeline? ?? ????? ???? ???????? ?? ???????? ??? ???? ??????? ?? ?????.</p>
+  <div class="meta">Generated from: docs/ai_pipeline_code_report.md</div>
+</section>
+<main class="content"><h1>تقرير شرح كود مسار الذكاء الاصطناعي</h1>
+<p>هذا التقرير يشرح الملفات الأساسية المسؤولة عن تحويل الباكيتس إلى flows، ثم استخراج features، ثم normalization، ثم تمريرها للموديل، ثم إنتاج prediction أو block rule.</p>
+<h2>الصورة العامة</h2>
+<p>المسار الكامل:</p>
+<pre><code>kernel/shared memory packets
+-&gt; FlowTable
+-&gt; Flow objects
+-&gt; FeatureBuilder
+-&gt; raw X matrix, shape (n, 60)
+-&gt; normalize_features using scaler_Normalization.pkl
+-&gt; XGBModel
+-&gt; PredictionResult + BlockRuleV1
+-&gt; HIMPipeline filters
+-&gt; GUI alert / kernel block rule</code></pre>
+<h2>src/flow_builder/flow.py</h2>
+<p>الملف ده مسؤول عن تمثيل flow واحد وتجميع كل الإحصائيات الخام التي سنحتاجها لاستخراج 60 feature.</p>
+<h3>الثوابت</h3>
+<ul>
+<li><code>TCP_FIN</code>, <code>TCP_SYN</code>, <code>TCP_RST</code>, <code>TCP_PSH</code>, <code>TCP_ACK</code>, <code>TCP_URG</code>, <code>TCP_ECE</code>, <code>TCP_CWR</code></li>
+<li>ماسكات TCP flags.</li>
+<li>بتستخدم لمعرفة هل الباكيت فيها SYN أو ACK أو FIN إلخ.</li>
+</ul>
+<ul>
+<li><code>_WELL_KNOWN_MAX</code>, <code>_REGISTERED_MAX</code></li>
+<li>حدود البورتات المعروفة والمسجلة.</li>
+<li><code>_REGISTERED_MAX = 49151</code> يستخدم للتمييز بين server port و ephemeral/client port.</li>
+</ul>
+<h3>الدوال</h3>
+<h4>`_is_server_port(port: int) -&gt; bool`</h4>
+<p>ترجع <code>True</code> لو البورت يعتبر server/registered port.</p>
+<p>الهدف:</p>
+<ul>
+<li>تحديد مين ناحية السيرفر ومين ناحية العميل.</li>
+<li>مهم جدًا لأن <code>Destination_Port</code> في CIC-IDS غالبًا هو بورت الخدمة، مثل 80 أو 443 أو 22.</li>
+</ul>
+<h4>`_ip_to_str(raw: np.ndarray, ip_version: int) -&gt; str`</h4>
+<p>تحول IP المخزن كـ bytes داخل numpy record إلى string.</p>
+<p>مثال:</p>
+<ul>
+<li>IPv4 bytes -&gt; <code>&quot;192.168.1.10&quot;</code></li>
+<li>IPv6 bytes -&gt; IPv6 string</li>
+</ul>
+<h4>`_payload_len(pkt: np.void) -&gt; int`</h4>
+<p>تحسب طول الـ payload فقط، وليس طول الباكيت كامل.</p>
+<p>المنطق:</p>
+<ul>
+<li><code>wire_len</code> يحتوي IP header + TCP/UDP header + payload.</li>
+<li>الدالة تطرح:</li>
+<li>IPv4 header = 20 bytes</li>
+<li>IPv6 header = 40 bytes</li>
+<li>TCP header = 20 bytes</li>
+<li>UDP header = 8 bytes</li>
+</ul>
+<p>ليه مهمة؟</p>
+<ul>
+<li>CICFlowMeter يعتمد على payload length في packet length features.</li>
+<li>لذلك الكود يحاول يجعل runtime features مشابهة لبيانات التدريب.</li>
+</ul>
+<h4>`_hdr_len(proto: int) -&gt; int`</h4>
+<p>ترجع حجم header المستخدم في features:</p>
+<ul>
+<li>TCP -&gt; 20</li>
+<li>UDP -&gt; 8</li>
+<li>غير ذلك -&gt; 0</li>
+</ul>
+<p>تستخدم في:</p>
+<ul>
+<li><code>Fwd_Header_Length</code></li>
+<li><code>Bwd_Header_Length</code></li>
+</ul>
+<h3>الكلاسات</h3>
+<h4>`FlowKeyV1`</h4>
+<p>Dataclass يمثل المفتاح الموحد للـ flow.</p>
+<p>الحقول:</p>
+<ul>
+<li><code>ip_version</code>: 4 أو 6.</li>
+<li><code>proto</code>: البروتوكول، مثل TCP=6 أو UDP=17.</li>
+<li><code>src_ip</code>: IP العميل/المصدر.</li>
+<li><code>src_port</code>: بورت العميل غالبًا ephemeral.</li>
+<li><code>dst_ip</code>: IP السيرفر/الهدف.</li>
+<li><code>dst_port</code>: بورت السيرفر أو الخدمة.</li>
+</ul>
+<p>مهم:</p>
+<ul>
+<li>هذا المفتاح bidirectional، يعني نفس الاتصال ذهابًا وإيابًا يدخل تحت نفس الـ flow.</li>
+</ul>
+<h4>`Flow`</h4>
+<p>يمثل flow واحد ويجمع إحصائياته.</p>
+<h4>`__init__(self, key, first_pkt)`</h4>
+<p>ينشئ flow جديد من أول باكيت.</p>
+<p>يهيئ:</p>
+<ul>
+<li>timestamps أول وآخر باكيت.</li>
+<li>قوائم أطوال الباكيتس في الاتجاهين:</li>
+<li><code>fwd_lens</code></li>
+<li><code>bwd_lens</code></li>
+<li>timestamps في الاتجاهين:</li>
+<li><code>fwd_ts</code></li>
+<li><code>bwd_ts</code></li>
+<li>عدادات TCP flags.</li>
+<li>initial TCP window لكل اتجاه.</li>
+<li>active/idle periods.</li>
+<li><code>dst_port</code> من <code>FlowKeyV1</code>.</li>
+</ul>
+<p>ثم يستدعي <code>add_packet(first_pkt)</code>.</p>
+<h4>`add_packet(self, pkt) -&gt; None`</h4>
+<p>تضيف باكيت داخل الـ flow.</p>
+<p>الخطوات:</p>
+<p>1. تقرأ timestamp والبروتوكول.</p>
+<p>2. تحدد هل الباكيت forward أم backward عبر <code>_is_forward</code>.</p>
+<p>3. تحسب payload length عبر <code>_payload_len</code>.</p>
+<p>4. تضيف الطول والوقت في الاتجاه المناسب.</p>
+<p>5. تجمع header length.</p>
+<p>6. لو TCP:</p>
+<ul>
+<li>تزيد عدادات flags مثل SYN و ACK و FIN.</li>
+<li>تحفظ أول TCP window في forward/backward.</li>
+</ul>
+<p>7. تحسب:</p>
+<ul>
+<li><code>act_data_pkt_fwd</code></li>
+<li><code>min_seg_size_forward</code></li>
+</ul>
+<p>8. تحدث active/idle periods.</p>
+<p>9. تحدث آخر وقت للـ flow.</p>
+<h4>`finalize(self) -&gt; None`</h4>
+<p>تقفل آخر active period قبل استخراج features.</p>
+<p>تستدعى عندما الـ flow ينتهي بسبب:</p>
+<ul>
+<li>FIN/RST</li>
+<li>timeout</li>
+<li>flush عند الإغلاق</li>
+</ul>
+<h4>`get_duration_ns(self) -&gt; int`</h4>
+<p>ترجع مدة الـ flow بالنانوثانية.</p>
+<h4>`get_duration_seconds(self) -&gt; float`</h4>
+<p>ترجع مدة الـ flow بالثواني.</p>
+<h4>`is_tcp_closed(self) -&gt; bool`</h4>
+<p>Property ترجع <code>True</code> لو البروتوكول TCP وظهر FIN أو RST.</p>
+<p>تستخدم في <code>FlowTable</code> لإغلاق الـ flow مبكرًا.</p>
+<h4>`__len__(self)`</h4>
+<p>ترجع عدد الباكيتس داخل الـ flow.</p>
+<h4>`__repr__(self)`</h4>
+<p>تمثيل نصي للـ flow للتشخيص والـ logs.</p>
+<h4>`_is_forward(self, pkt) -&gt; bool`</h4>
+<p>تحدد اتجاه الباكيت.</p>
+<p>Forward يعني:</p>
+<ul>
+<li>الباكيت جاية من <code>FlowKeyV1.src_ip/src_port</code>.</li>
+</ul>
+<h4>`_update_activity(self, ts) -&gt; None`</h4>
+<p>تحدث active/idle periods.</p>
+<p>لو الفاصل بين باكيتين أكبر من <code>IDLE_NS = 1 ثانية</code>:</p>
+<ul>
+<li>تغلق active period قديمة.</li>
+<li>تضيف idle period.</li>
+<li>تبدأ active period جديدة.</li>
+</ul>
+<h2>src/flow_builder/flow_table.py</h2>
+<p>هذا الملف مسؤول عن إدارة كل الـ flows النشطة والمكتملة.</p>
+<h3>`FlowTable`</h3>
+<p>يجمع numpy packet records في flows.</p>
+<h4>`__init__(inactive_timeout=10.0, active_timeout=60.0)`</h4>
+<p>يهيئ:</p>
+<ul>
+<li><code>_inactive_ns</code>: بعد كام ثانية بدون باكيت نقفل flow.</li>
+<li><code>_active_ns</code>: أقصى عمر للـ flow.</li>
+<li><code>_flows</code>: dictionary للـ flows النشطة.</li>
+<li><code>_finished</code>: list للـ flows المكتملة.</li>
+</ul>
+<h4>`add_packet(self, pkt) -&gt; Optional[Flow]`</h4>
+<p>نقطة الدخول الأساسية لكل باكيت.</p>
+<p>الخطوات:</p>
+<p>1. يبني key باستخدام <code>_make_key</code>.</p>
+<p>2. لو key جديد: ينشئ <code>Flow</code>.</p>
+<p>3. لو key موجود: يضيف الباكيت للـ flow.</p>
+<p>4. لو TCP closed: يعمل finalize.</p>
+<p>5. لو active timeout انتهى: يعمل finalize.</p>
+<p>6. كل ثانية تقريبًا يفحص inactive timeouts.</p>
+<p>يرجع:</p>
+<ul>
+<li><code>Flow</code> لو الباكيت تسببت في إغلاق flow.</li>
+<li><code>None</code> لو flow ما زال نشطًا.</li>
+</ul>
+<h4>`get_finalized_flows(self) -&gt; List[Flow]`</h4>
+<p>ترجع كل الـ flows المكتملة وتمسحها من <code>_finished</code>.</p>
+<p>هذه هي الدالة التي يستخدمها <code>HIMPipeline</code> قبل تشغيل الموديل.</p>
+<h4>`flush_all(self) -&gt; List[Flow]`</h4>
+<p>تغلق كل الـ flows النشطة بالقوة.</p>
+<p>تستخدم عند:</p>
+<ul>
+<li>إغلاق التطبيق.</li>
+<li>إيقاف الـ capture.</li>
+</ul>
+<h4>`get_stats(self) -&gt; dict`</h4>
+<p>ترجع إحصائيات بسيطة:</p>
+<ul>
+<li>عدد flows النشطة.</li>
+<li>عدد flows المكتملة المنتظرة.</li>
+</ul>
+<h4>`_make_key(self, pkt) -&gt; FlowKeyV1`</h4>
+<p>تبني مفتاح bidirectional للـ flow.</p>
+<p>المنطق:</p>
+<ul>
+<li>لو destination port يبدو server port و source port ephemeral:</li>
+<li>source = client</li>
+<li>destination = server</li>
+<li>لو source port server و destination ephemeral:</li>
+<li>تعكس الاتجاه.</li>
+<li>لو غير واضح:</li>
+<li>تستخدم fallback بترتيب endpoint أبجديًا/رقميًا.</li>
+</ul>
+<p>أهمية الدالة:</p>
+<ul>
+<li>تجعل <code>Destination_Port</code> في features هو بورت الخدمة وليس مجرد البورت الأصغر.</li>
+</ul>
+<h4>`_check_timeouts(self, now_ns) -&gt; None`</h4>
+<p>تفحص flows النشطة وتغلق التي لم تستقبل باكيت لمدة <code>inactive_timeout</code>.</p>
+<h4>`_finalize(self, key) -&gt; Optional[Flow]`</h4>
+<p>تزيل flow من <code>_flows</code>، تستدعي <code>flow.finalize()</code>، ثم تضيفه إلى <code>_finished</code>.</p>
+<h2>src/features/features.py</h2>
+<p>هذا الملف يحول <code>Flow</code> إلى 60 feature بنفس ترتيب التدريب.</p>
+<h3>الثوابت</h3>
+<h4>`FEATURE_COLUMNS`</h4>
+<p>قائمة أسماء الـ 60 feature بالترتيب الصحيح.</p>
+<p>هذا الترتيب مهم جدًا:</p>
+<ul>
+<li>الموديل تدرب على نفس الأعمدة بنفس الترتيب.</li>
+<li>أي تغيير في الترتيب قد يجعل التنبؤ غير صحيح.</li>
+</ul>
+<h4>`N_FEATURES`</h4>
+<p>عدد الأعمدة، ويجب أن يساوي 60.</p>
+<h3>helper functions</h3>
+<h4>`_mean(v)`</h4>
+<p>ترجع المتوسط، أو <code>0.0</code> لو القائمة فاضية.</p>
+<h4>`_std(v)`</h4>
+<p>ترجع الانحراف المعياري population std، أو <code>0.0</code> لو أقل من قيمتين.</p>
+<h4>`_max(v)`</h4>
+<p>ترجع أكبر قيمة، أو <code>0.0</code> لو القائمة فاضية.</p>
+<h4>`_min(v)`</h4>
+<p>ترجع أقل قيمة، أو <code>0.0</code> لو القائمة فاضية.</p>
+<h4>`_sum(v)`</h4>
+<p>ترجع المجموع، أو <code>0.0</code> لو القائمة فاضية.</p>
+<h4>`_bin(x)`</h4>
+<p>تحول أي count إلى binary:</p>
+<ul>
+<li>لو أكبر من 0 -&gt; 1.0</li>
+<li>غير ذلك -&gt; 0.0</li>
+</ul>
+<p>مهم لأن بعض flags في التدريب كانت binary وليس count.</p>
+<h4>`_iats_us(timestamps_ns)`</h4>
+<p>تحسب inter-arrival times بالميكروثانية.</p>
+<p>تستخدم في:</p>
+<ul>
+<li>Flow IAT</li>
+<li>Fwd IAT</li>
+<li>Bwd IAT</li>
+</ul>
+<h4>`_period_durations_us(periods)`</h4>
+<p>تحول active/idle periods من nanoseconds إلى microseconds.</p>
+<h3>`FeatureBuilder`</h3>
+<h4>`build_features(flow: Flow) -&gt; np.ndarray`</h4>
+<p>الدالة الأهم في الملف.</p>
+<p>تأخذ <code>Flow</code> وتخرج numpy array شكلها <code>(60,)</code>.</p>
+<p>تحسب:</p>
+<ul>
+<li>عدد باكيتس forward/backward.</li>
+<li>مجموع أطوال الباكيتس.</li>
+<li>max/min/mean/std لأطوال الباكيتس.</li>
+<li>IAT statistics.</li>
+<li>packets per second.</li>
+<li>TCP flags.</li>
+<li>down/up ratio.</li>
+<li>average packet size.</li>
+<li>initial TCP window.</li>
+<li>active/idle stats.</li>
+</ul>
+<p>في النهاية:</p>
+<ul>
+<li>تتأكد أن عدد القيم 60.</li>
+<li>تحول NaN/Inf إلى 0.</li>
+</ul>
+<h4>`build_features_dict(flow: Flow) -&gt; Dict[str, float]`</h4>
+<p>نفس <code>build_features</code> لكن ترجع dictionary:</p>
+<pre><code>feature_name -&gt; value</code></pre>
+<p>مفيدة في debug والطباعة.</p>
+<h3>module functions</h3>
+<h4>`build_feature_batch(flows: List[Flow])`</h4>
+<p>تحول list من flows إلى:</p>
+<ul>
+<li><code>X</code>: matrix شكلها <code>(n, 60)</code>.</li>
+<li><code>meta</code>: metadata لكل flow.</li>
+</ul>
+<p>لو القائمة فارغة:</p>
+<ul>
+<li>ترجع matrix فارغة shape <code>(0, 60)</code> و list فاضية.</li>
+</ul>
+<h4>`_make_meta(flow: Flow)`</h4>
+<p>تبني معلومات وصفية عن الـ flow:</p>
+<ul>
+<li>flow_key</li>
+<li>src/dst ip/port</li>
+<li>proto</li>
+<li>start/end timestamps</li>
+<li>عدد الباكيتس</li>
+</ul>
+<p>هذه المعلومات لا تدخل الموديل، لكنها تستخدم في logs و block rules.</p>
+<h2>src/features/normalization.py</h2>
+<p>هذا الملف يطبق normalization على features قبل دخولها للموديل.</p>
+<h3>الثوابت</h3>
+<h4>`SCALER_PATH`</h4>
+<p>مسار ملف:</p>
+<pre><code>src/features/scaler_Normalization.pkl</code></pre>
+<h3>الدوال</h3>
+<h4>`load_scaler(path=SCALER_PATH)`</h4>
+<p>تحمل الـ scaler من pickle.</p>
+<p>مميزاتها:</p>
+<ul>
+<li>عليها <code>@lru_cache(maxsize=1)</code>، يعني تتحمل مرة واحدة فقط.</li>
+<li>تتأكد أن الملف موجود.</li>
+<li>تتأكد أن الكائن فيه <code>transform</code>.</li>
+<li>تتأكد أن الـ scaler متدرب على 60 feature.</li>
+</ul>
+<h4>`_as_2d_features(features)`</h4>
+<p>تجهز input للـ scaler.</p>
+<p>تقبل:</p>
+<ul>
+<li>vector واحد <code>(60,)</code></li>
+<li>batch <code>(n, 60)</code></li>
+</ul>
+<p>وتحول:</p>
+<ul>
+<li><code>(60,)</code> إلى <code>(1, 60)</code> مؤقتًا.</li>
+<li>تنظف NaN/Inf.</li>
+</ul>
+<p>وترجع:</p>
+<ul>
+<li>array 2D.</li>
+<li>flag يقول هل input الأصلي كان 1D.</li>
+</ul>
+<h4>`normalize_features(features, scaler_path=SCALER_PATH)`</h4>
+<p>الدالة الأساسية للنورمليزيشن.</p>
+<p>الخطوات:</p>
+<p>1. تجهز features عبر <code>_as_2d_features</code>.</p>
+<p>2. تحمل scaler.</p>
+<p>3. لو الـ scaler متدرب بأسماء features، تحاول بناء pandas DataFrame بنفس <code>FEATURE_COLUMNS</code>.</p>
+<p>4. تستدعي <code>scaler.transform</code>.</p>
+<p>5. تحول الناتج إلى <code>float32</code>.</p>
+<p>6. ترجع نفس dimensionality:</p>
+<ul>
+<li>input <code>(60,)</code> -&gt; output <code>(60,)</code></li>
+<li>input <code>(n,60)</code> -&gt; output <code>(n,60)</code></li>
+</ul>
+<h4>`normalize_flow(flow)`</h4>
+<p>تستخرج features من flow واحد ثم تعمل normalization.</p>
+<h4>`normalize_flows(flows)`</h4>
+<p>تستخرج features من list flows ثم تعمل normalization.</p>
+<p>لو القائمة فاضية:</p>
+<ul>
+<li>ترجع array فارغة shape <code>(0,60)</code>.</li>
+</ul>
+<h2>src/models/xgboost/xgb_model.py</h2>
+<p>هذا الملف هو wrapper حول موديل XGBoost.</p>
+<h3>الثوابت</h3>
+<h4>`LABEL_MAP`</h4>
+<p>تحويل class id إلى اسم الهجوم:</p>
+<ul>
+<li><code>0</code>: BENIGN</li>
+<li><code>1</code>: DoS_Hulk</li>
+<li>...</li>
+<li><code>14</code>: Heartbleed</li>
+</ul>
+<h4>`BLOCK_CLASSES`</h4>
+<p>كل الكلاسات التي تعتبر attack.</p>
+<p>هي كل <code>LABEL_MAP</code> ما عدا <code>0</code>.</p>
+<h4>`TTL_MAP`</h4>
+<p>مدة block rule لكل attack class بالميلي ثانية.</p>
+<p>مثال:</p>
+<ul>
+<li>DDoS -&gt; 60000 ms</li>
+<li>FTP/SSH Patator -&gt; 600000 ms</li>
+</ul>
+<h4>`DEFAULT_TTL_MS`</h4>
+<p>القيمة الافتراضية للـ TTL لو class غير موجود في <code>TTL_MAP</code>.</p>
+<h4>`CONFIDENCE_THRESHOLD`</h4>
+<p>threshold أساسي داخل XGBModel = <code>0.80</code>.</p>
+<p>ملاحظة:</p>
+<ul>
+<li><code>HIMPipeline</code> يطبق thresholds إضافية وأقوى بعد ذلك.</li>
+</ul>
+<h3>الكلاسات</h3>
+<h4>`BlockRuleV1`</h4>
+<p>يمثل rule مقترحة للحجب.</p>
+<p>الحقول:</p>
+<ul>
+<li><code>ip_version</code></li>
+<li><code>proto</code></li>
+<li><code>src_ip</code></li>
+<li><code>dst_ip</code></li>
+<li><code>src_port</code></li>
+<li><code>dst_port</code></li>
+<li><code>direction_policy</code></li>
+<li><code>action</code></li>
+<li><code>ttl_ms</code></li>
+<li><code>reason</code></li>
+<li><code>reason_code</code></li>
+</ul>
+<h4>`to_kp_rule(self)`</h4>
+<p>تحول rule من شكل Python/HIM إلى الشكل الذي يفهمه <code>kernel_panel</code>.</p>
+<p>الفرق:</p>
+<ul>
+<li>هنا IPs strings.</li>
+<li>kernel يحتاج IPs bytes.</li>
+</ul>
+<h4>`from_key(key, cid, ttl, label)`</h4>
+<p>تنشئ <code>BlockRuleV1</code> من <code>FlowKeyV1</code> ونتيجة الموديل.</p>
+<p>تحفظ أيضًا:</p>
+<ul>
+<li><code>r._flow_key = key</code></li>
+</ul>
+<p>حتى يستخدمها <code>HIMPipeline</code> في الربط بين prediction و rule.</p>
+<h4>`PredictionResult`</h4>
+<p>Dataclass لنتيجة flow واحد.</p>
+<p>الحقول:</p>
+<ul>
+<li><code>meta</code>: معلومات flow.</li>
+<li><code>class_id</code>: رقم الكلاس.</li>
+<li><code>label</code>: اسم الهجوم.</li>
+<li><code>confidence</code>: ثقة الموديل.</li>
+<li><code>is_attack</code>: هل النتيجة attack بعد threshold الأساسي.</li>
+</ul>
+<h4>`XGBModel`</h4>
+<p>Wrapper للموديل.</p>
+<h4>`__init__(model_path)`</h4>
+<p>يحمل الموديل من المسار، ثم يتحقق منه.</p>
+<h4>`_load(path)`</h4>
+<p>تستخدم <code>joblib.load</code> لتحميل <code>.pkl</code>.</p>
+<p>لو فشل التحميل:</p>
+<ul>
+<li>ترمي <code>RuntimeError</code> برسالة واضحة.</li>
+</ul>
+<h4>`_verify(self)`</h4>
+<p>تتأكد أن الموديل فيه <code>predict_proba</code>.</p>
+<p>وتحذر لو عدد الكلاسات في الموديل مختلف عن <code>LABEL_MAP</code>.</p>
+<h4>`predict_proba(self, X)`</h4>
+<p>تعمل:</p>
+<p>1. <code>normalize_features(X)</code></p>
+<p>2. تحول إلى <code>float32</code></p>
+<p>3. تستدعي <code>self.model.predict_proba</code></p>
+<p>4. ترجع probabilities</p>
+<p>هذه هي النقطة التي تضمن أن أي features تدخل للموديل يتم عمل normalization لها أولًا.</p>
+<h4>`predict(self, X)`</h4>
+<p>تستدعي <code>predict_proba</code> ثم:</p>
+<ul>
+<li>تختار أعلى probability بـ <code>argmax</code>.</li>
+<li>ترجع:</li>
+<li>class ids</li>
+<li>confidences</li>
+</ul>
+<h4>`get_label(self, cid)`</h4>
+<p>ترجع اسم الكلاس.</p>
+<p>الأولوية:</p>
+<p>1. <code>LABEL_MAP</code></p>
+<p>2. fallback إلى <code>model.classes_</code> لو كانت أسماء نصية.</p>
+<p>3. <code>UNKNOWN_{cid}</code> لو غير معروف.</p>
+<h4>`run_inference(self, flows)`</h4>
+<p>تشغل inference كامل على list flows.</p>
+<p>الخطوات:</p>
+<p>1. لو القائمة فاضية ترجع قوائم فاضية.</p>
+<p>2. تستخرج <code>X</code> و <code>meta_list</code> عبر <code>build_feature_batch</code>.</p>
+<p>3. تنظف NaN/Inf.</p>
+<p>4. تستدعي <code>predict(X)</code>.</p>
+<p>5. لكل flow:</p>
+<ul>
+<li>تجيب label.</li>
+<li>تحدد <code>is_attack</code> بناءً على <code>CONFIDENCE_THRESHOLD</code>.</li>
+<li>تنشئ <code>PredictionResult</code>.</li>
+<li>لو attack، تنشئ <code>BlockRuleV1</code>.</li>
+</ul>
+<p>ترجع:</p>
+<ul>
+<li>list predictions.</li>
+<li>list block_rules.</li>
+</ul>
+<h2>src/models/neural_network/dnn_model.py</h2>
+<p>الملف موجود لكنه فارغ حاليًا.</p>
+<p>لا يدخل في المسار الحالي للتطبيق.</p>
+<p>المسار المستخدم فعليًا هو:</p>
+<pre><code>src/models/xgboost/xgb_model.py</code></pre>
+<h2>src/him_pipeline.py</h2>
+<p>هذا هو منسق المسار كله.</p>
+<p>هو الذي يستقبل batch packets من الـ GUI/backend، يجمع flows، يشغل الموديل، ثم يطبق filters إضافية.</p>
+<h3>الدوال والثوابت</h3>
+<h4>`_CONFIDENCE_THRESHOLD_MAP`</h4>
+<p>threshold مخصص لكل class.</p>
+<p>أعلى من threshold الأساسي في <code>XGBModel</code>.</p>
+<p>أمثلة:</p>
+<ul>
+<li>FTP-Patator -&gt; 0.95</li>
+<li>SSH-Patator -&gt; 0.95</li>
+<li>DDoS -&gt; 0.85</li>
+<li>DoS_Hulk -&gt; 0.90</li>
+</ul>
+<h4>`_DEFAULT_THRESHOLD`</h4>
+<p>لو class غير موجود في map، يستخدم <code>0.85</code>.</p>
+<h4>`_TRUSTED_SRC_PORTS`</h4>
+<p>بورتات تعتبر غالبًا responses من سيرفرات موثوقة:</p>
+<pre><code>80, 443, 8080, 8443</code></pre>
+<h4>`_TRUSTED_PORT_THRESHOLD`</h4>
+<p>threshold أعلى = <code>0.98</code>.</p>
+<h4>`_get_threshold(cid, src_port)`</h4>
+<p>ترجع threshold المناسب.</p>
+<p>لو class هو FTP/SSH Patator و source port من trusted ports:</p>
+<ul>
+<li>تستخدم <code>0.98</code>.</li>
+</ul>
+<p>غير ذلك:</p>
+<ul>
+<li>تستخدم threshold الخاص بالكلاس أو default.</li>
+</ul>
+<h3>`PipelineResult`</h3>
+<p>Dataclass يمثل نتيجة معالجة batch.</p>
+<p>الحقول:</p>
+<ul>
+<li><code>finished_flows</code>: flows التي اكتملت.</li>
+<li><code>predictions</code>: نتائج الموديل.</li>
+<li><code>block_rules</code>: rules التي اجتازت filters النهائية.</li>
+<li><code>packets_in_batch</code>: عدد باكيتس batch.</li>
+<li><code>attacks_detected</code>: عدد الهجمات التي ستظهر/تتحجب.</li>
+<li><code>flows_active</code>: عدد flows النشطة.</li>
+</ul>
+<h3>`HIMPipeline`</h3>
+<p>الكلاس الأساسي.</p>
+<h4>`__init__(model_path, inactive_timeout, active_timeout, ai_interval_s, dedup_ttl)`</h4>
+<p>ينشئ:</p>
+<ul>
+<li><code>FlowTable</code></li>
+<li><code>XGBModel</code></li>
+<li>interval لتشغيل AI كل كام ثانية.</li>
+<li>dedup cache.</li>
+<li>counters للواجهة.</li>
+</ul>
+<h4>`process_batch(self, batch) -&gt; PipelineResult`</h4>
+<p>نقطة الدخول الأساسية من GUI/backend.</p>
+<p>الخطوات:</p>
+<p>1. لو batch فاضي ترجع نتيجة فارغة مع عدد flows النشطة.</p>
+<p>2. تضيف كل packet إلى <code>FlowTable</code>.</p>
+<p>3. تحدث عدد flows النشطة.</p>
+<p>4. كل <code>ai_interval_s</code> تشغل <code>_run_ai</code>.</p>
+<p>5. ترجع <code>PipelineResult</code>.</p>
+<h4>`flush(self) -&gt; PipelineResult`</h4>
+<p>تجبر كل flows النشطة أن تنتهي وتشغل AI عليها.</p>
+<p>مفيدة عند الإغلاق أو إيقاف capture.</p>
+<h4>`stats(self) -&gt; dict`</h4>
+<p>Property ترجع counters للواجهة:</p>
+<ul>
+<li>total packets</li>
+<li>total flows</li>
+<li>total attacks</li>
+<li>total rules sent</li>
+<li>active flows</li>
+</ul>
+<h4>`_dedup_key(rule) -&gt; str`</h4>
+<p>تبني key يستخدم في deduplication:</p>
+<pre><code>src_ip:src_port-dst_ip:dst_port</code></pre>
+<h4>`_cleanup_dedup_cache(self)`</h4>
+<p>تمسح entries القديمة من dedup cache بعد انتهاء <code>dedup_ttl</code>.</p>
+<p>تحمي من memory leak.</p>
+<h4>`_run_ai(self, result) -&gt; None`</h4>
+<p>تشغل الموديل على flows المكتملة وتطبق filters النهائية.</p>
+<p>الخطوات:</p>
+<p>1. تنظف dedup cache.</p>
+<p>2. تسحب flows المكتملة من <code>FlowTable</code>.</p>
+<p>3. لو لا يوجد flows، ترجع.</p>
+<p>4. تشغل:</p>
+<ul>
+<li><code>self.model.run_inference(finished)</code></li>
+</ul>
+<p>5. تحفظ predictions.</p>
+<p>6. تبني map يربط <code>flow_key</code> بالـ prediction.</p>
+<p>7. تمر على raw block rules:</p>
+<ul>
+<li>تطبق per-class threshold.</li>
+<li>تطبق trusted source port threshold.</li>
+<li>تطبق dedup.</li>
+</ul>
+<p>8. أي rule تنجح تدخل <code>result.block_rules</code>.</p>
+<p>9. تحدث counters.</p>
+<p>10. تكتب logs للهجمات أو suppressed results.</p>
+<h2>الفرق بين XGBModel و HIMPipeline في قرار الحجب</h2>
+<p><code>XGBModel</code>:</p>
+<ul>
+<li>يقرر attack بناءً على threshold أساسي <code>0.80</code>.</li>
+<li>يخرج raw block rules.</li>
+</ul>
+<p><code>HIMPipeline</code>:</p>
+<ul>
+<li>يراجع raw block rules.</li>
+<li>يطبق thresholds أقوى.</li>
+<li>يمنع التكرار.</li>
+<li>يمنع بعض false positives من source ports موثوقة.</li>
+</ul>
+<p>إذن القرار النهائي الأقرب للواقع يأتي من <code>HIMPipeline</code>.</p>
+<h2>أين يحصل normalization؟</h2>
+<p>النورمليزيشن يحصل داخل:</p>
+<pre><code>XGBModel.predict_proba</code></pre>
+<p>أي <code>X</code> قبل الموديل يمر على:</p>
+<pre><code>X_norm = normalize_features(X)</code></pre>
+<p>ثم يدخل:</p>
+<pre><code>self.model.predict_proba(X_norm.astype(np.float32))</code></pre>
+<h2>ماذا يحدث عندما الموديل يكتشف attack؟</h2>
+<p>1. <code>XGBModel.run_inference</code> ينشئ <code>PredictionResult</code>.</p>
+<p>2. لو class ليس BENIGN والثقة &gt;= 0.80، ينشئ <code>BlockRuleV1</code>.</p>
+<p>3. <code>HIMPipeline._run_ai</code> يطبق filters إضافية.</p>
+<p>4. لو rule نجحت:</p>
+<ul>
+<li>تدخل <code>result.block_rules</code>.</li>
+</ul>
+<p>5. في GUI/backend:</p>
+<ul>
+<li>يظهر alert للمستخدم.</li>
+<li>لو المستخدم اختار BLOCK، يتم إرسال rule إلى kernel.</li>
+</ul>
+<h2>أهم الجمل التي تقولها في المناقشة</h2>
+<ul>
+<li><code>FlowTable</code> يحول الباكيتس الخام إلى flows ثنائية الاتجاه.</li>
+<li><code>Flow</code> يخزن الإحصائيات الخام مثل timestamps, lengths, flags, windows.</li>
+<li><code>FeatureBuilder</code> يحول flow إلى 60 feature بنفس ترتيب تدريب CIC-IDS.</li>
+<li><code>normalization.py</code> يحمل MinMaxScaler ويطبق normalization قبل الموديل.</li>
+<li><code>XGBModel</code> يشغل XGBoost ويرجع prediction و confidence و block rule مبدئية.</li>
+<li><code>HIMPipeline</code> هو orchestrator الذي يجمع كل شيء ويطبق thresholds و deduplication قبل إرسال النتيجة للواجهة أو kernel.</li>
+</ul><div class="footer-note">??????: ??????? ???? ?????? ??????? ?????? ??? ?? ?? ???????? ?????? ???? XGBoost ? normalization.</div></main>
+</body></html>
